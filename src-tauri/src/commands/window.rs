@@ -2,6 +2,8 @@ use tauri::{Emitter, Manager};
 
 use crate::config::AppState;
 use crate::platform::simulate_ctrl_v;
+#[cfg(windows)]
+use crate::window_overlay::clip_overlay;
 use crate::window_overlay::{apply_overlay_geometry, ensure_overlay_exists, raise_overlay_native};
 
 pub fn show_main_window(app: &tauri::AppHandle) -> Result<(), String> {
@@ -61,6 +63,8 @@ pub async fn show_overlay(
     if let Err(e) = overlay.set_skip_taskbar(true) {
         eprintln!("[Dicta] show_overlay: set_skip_taskbar failed: {}", e);
     }
+    #[cfg(windows)]
+    clip_overlay(&overlay)?;
     overlay
         .show()
         .map_err(|e| format!("Не удалось показать overlay: {e}"))?;
@@ -90,15 +94,16 @@ pub async fn reveal_main_window(app: tauri::AppHandle) -> Result<(), String> {
 pub async fn copy_and_paste(
     text: String,
     paste: Option<bool>,
+    avoid_paste_in_main: Option<bool>,
     app: tauri::AppHandle,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
-    let text_clone = text.clone();
-    let write_res = if let Some(window) = app.get_webview_window("main") {
-        window.clipboard().write_text(text_clone)
+    let main_window = app.get_webview_window("main");
+    let write_res = if let Some(window) = &main_window {
+        window.clipboard().write_text(text)
     } else {
-        app.clipboard().write_text(text_clone)
+        app.clipboard().write_text(text)
     };
 
     write_res.map_err(|error| {
@@ -106,17 +111,35 @@ pub async fn copy_and_paste(
         format!("Не удалось записать текст в буфер обмена: {error}")
     })?;
 
-    if paste.unwrap_or(true) {
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        simulate_ctrl_v().map_err(|error| {
-            eprintln!("[Dicta] Paste simulation failed: {error}");
-            format!("Не удалось вставить текст: {error}")
-        })?;
-        if let Some(overlay) = app.get_webview_window("overlay") {
-            let _ = raise_overlay_native(&overlay);
+    if !paste.unwrap_or(true) {
+        return Ok(false);
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    #[cfg(windows)]
+    if avoid_paste_in_main.unwrap_or(false) {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+        let main_hwnd = main_window
+            .as_ref()
+            .map(|window| window.hwnd())
+            .transpose()
+            .map_err(|e| {
+                format!("Не удалось вставить текст: не удалось получить HWND Dicta: {e}")
+            })?;
+        let foreground = unsafe { GetForegroundWindow() };
+        if foreground.0 == 0 || main_hwnd.is_some_and(|hwnd| hwnd.0 as isize == foreground.0) {
+            return Ok(false);
         }
     }
-    Ok(())
+    simulate_ctrl_v().map_err(|error| {
+        eprintln!("[Dicta] Paste simulation failed: {error}");
+        format!("Не удалось вставить текст: {error}")
+    })?;
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = raise_overlay_native(&overlay);
+    }
+    Ok(true)
 }
 
 #[tauri::command]

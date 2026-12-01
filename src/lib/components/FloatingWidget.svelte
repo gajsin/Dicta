@@ -1,6 +1,6 @@
 <script lang="ts">
   import AudioVisualizer from './ui/AudioVisualizer.svelte';
-  import { getRecordingStatus, type WidgetState } from '../recording/status.js';
+  import { getRecordingStatus, type WidgetErrorAction, type WidgetState } from '../recording/status.js';
   import { formatDuration } from '../utils/dateTime.js';
   import { i18n } from '../i18n/index.js';
 
@@ -13,7 +13,7 @@
     shortLabel?: string;
     hotkeyName?: string;
     resolvedTheme?: 'light' | 'dark';
-    errorActionType?: 'retry' | 'settings' | 'close';
+    errorActionType?: WidgetErrorAction;
     onStop?: () => void;
     onCancel?: () => void;
     onRetry?: () => void;
@@ -49,11 +49,7 @@
       class="overlay-capsule"
       class:theme-dark={resolvedTheme === 'dark'}
       class:theme-light={resolvedTheme === 'light'}
-      class:state-listening={recordingStatus.kind === 'listening'}
-      class:state-processing={recordingStatus.kind === 'processing'}
-      class:state-success={recordingStatus.kind === 'success'}
-      class:state-error={recordingStatus.kind === 'error'}
-      class:state-ready={recordingStatus.kind === 'idle'}
+      class:combined-actions={recordingStatus.kind === 'error' && errorActionType === 'settings_retry'}
       data-tauri-drag-region
     >
       {#if recordingStatus.kind === 'listening'}
@@ -111,21 +107,22 @@
             {shortLabel || recordingStatus.label}
           </span>
           <div class="error-actions-group">
-            {#if errorActionType === 'retry'}
-            <button class="hud-action-btn" onclick={onRetry} title={i18n.t.hud.retry} aria-label={i18n.t.hud.retry}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-                <path d="M3 3v5h5"/>
-                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
-                <path d="M16 21h5v-5"/>
-              </svg>
-            </button>
-            {:else if errorActionType === 'settings'}
-            <button class="hud-action-btn" onclick={onOpenSettings} title={i18n.t.hud.settings} aria-label={i18n.t.hud.settings}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                <path d="M4 7h16M4 17h16M8 4v6M16 14v6" />
-              </svg>
-            </button>
+            {#if errorActionType === 'retry' || errorActionType === 'settings_retry'}
+              <button class="hud-action-btn" onclick={onRetry} title={i18n.t.hud.retry} aria-label={i18n.t.hud.retry}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                  <path d="M3 3v5h5"/>
+                  <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+                  <path d="M16 21h5v-5"/>
+                </svg>
+              </button>
+            {/if}
+            {#if errorActionType === 'settings' || errorActionType === 'settings_retry'}
+              <button class="hud-action-btn" onclick={onOpenSettings} title={i18n.t.hud.settings} aria-label={i18n.t.hud.settings}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M4 7h16M4 17h16M8 4v6M16 14v6" />
+                </svg>
+              </button>
             {/if}
             <button class="hud-action-btn" onclick={onClose} title="{i18n.t.common.cancel} (Esc)" aria-label="{i18n.t.common.cancel}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -169,14 +166,14 @@
     user-select: none;
   }
 
-  /* One Shared HUD Visual Shell: Dynamic width, 6px radius, deep shadow floating surface */
+  /* Keep these bounds in sync with the native overlay region. */
   .overlay-capsule {
     position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
     height: 32px;
-    width: 148px;
+    width: 176px;
     border-radius: 6px;
     padding: 0 10px;
     pointer-events: auto;
@@ -186,21 +183,17 @@
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
     overflow: hidden;
     box-sizing: border-box;
-    transition: width 180ms cubic-bezier(0.16, 1, 0.3, 1),
-                background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
                 border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
                 box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
-  .overlay-capsule.state-listening,
-  .overlay-capsule.state-processing,
-  .overlay-capsule.state-success,
-  .overlay-capsule.state-ready {
-    width: 154px;
+  .overlay-capsule.combined-actions {
+    padding-inline: 3px;
   }
 
-  .overlay-capsule.state-error {
-    width: 176px;
+  .combined-actions .error-content {
+    gap: 3px;
   }
 
   .overlay-capsule.theme-dark {

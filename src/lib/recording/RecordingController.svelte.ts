@@ -1,7 +1,7 @@
 import { emit } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import type { AppSettings } from '../settings/model.js';
-import type { WidgetPayload, WidgetState } from './status.js';
+import type { WidgetErrorAction, WidgetPayload, WidgetState } from './status.js';
 import { resolveActualTheme } from '../utils/accentTheme.js';
 import { getNormalizedErrorInfo } from '../utils/errors.js';
 import { i18n } from '../i18n/index.js';
@@ -34,7 +34,7 @@ export class RecordingController {
   widgetMessage = $state('');
   shortLabel = $state('');
   audioLevel = $state(0);
-  errorActionType = $state<'retry' | 'settings' | 'close'>('close');
+  errorActionType = $state<WidgetErrorAction>('close');
   timerSeconds = $state(0);
   lastRecordingStart = $state(0);
   resolvedTheme = $state<'dark' | 'light'>('dark');
@@ -45,6 +45,7 @@ export class RecordingController {
   readonly #onHistoryItem: RecordingControllerOptions['onHistoryItem'];
   readonly #onOpenSettings: RecordingControllerOptions['onOpenSettings'];
   #errorSettingsSection: 'dictation' | 'providers' = 'dictation';
+  #hadRetryableKeyError = false;
 
   #timerId: number | undefined;
   #transitionTimeoutId: number | undefined;
@@ -159,7 +160,11 @@ export class RecordingController {
   }
 
   async retry(): Promise<void> {
-    if (this.processing || this.recording || this.widgetState !== 'error' || this.errorActionType !== 'retry') return;
+    const action = this.errorActionType;
+    if (
+      this.processing || this.recording || this.widgetState !== 'error' ||
+      (action !== 'retry' && action !== 'settings_retry')
+    ) return;
 
     try {
       this.#clearTransitionTimeout();
@@ -180,7 +185,7 @@ export class RecordingController {
       const result = await invoke<TranscriptionResult>('retry_transcription', {
         options: this.#transcriptionOptions(),
       });
-      await this.#handleSuccess(result, this.timerSeconds);
+      await this.#handleSuccess(result, this.timerSeconds, this.#hadRetryableKeyError);
     } catch (error) {
       this.recording = false;
       this.processing = false;
@@ -205,15 +210,21 @@ export class RecordingController {
     } else if (action === 'retry') {
       void this.retry();
     } else if (action === 'open_settings') {
+      const keepOverlay = this.errorActionType === 'settings_retry';
+      if (this.widgetState !== 'error' || (!keepOverlay && this.errorActionType !== 'settings')) return;
+
       this.#clearTransitionTimeout();
       this.#onOpenSettings(this.#errorSettingsSection);
-      this.widgetState = 'idle';
-      this.broadcast();
+      if (!keepOverlay) {
+        this.widgetState = 'idle';
+        this.broadcast();
+      }
       if (this.#isTauriRuntime) {
         invoke('reveal_main_window').catch(console.error);
-        invoke('hide_overlay').catch(console.error);
+        if (!keepOverlay) invoke('hide_overlay').catch(console.error);
       }
     } else if (action === 'close') {
+      if (this.widgetState !== 'error') return;
       this.#clearTransitionTimeout();
       if (this.#isTauriRuntime) invoke('hide_overlay').catch(console.error);
       this.widgetState = 'idle';
@@ -278,6 +289,7 @@ export class RecordingController {
       this.lastRecordingStart = Date.now();
       this.#recordingSessionId = `rec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       this.#terminalSuccessEmittedForSession = false;
+      this.#hadRetryableKeyError = false;
       this.recording = true;
       this.#startTimer();
       this.widgetState = 'listening';
@@ -344,6 +356,7 @@ export class RecordingController {
   async #handleSuccess(
     result: TranscriptionResult,
     durationSec: number,
+    avoidPasteInMain = false,
   ): Promise<void> {
     if (this.#terminalSuccessEmittedForSession) {
       console.warn('[Dicta] Terminal success already emitted for session:', this.#recordingSessionId);
@@ -367,8 +380,7 @@ export class RecordingController {
 
     let pasteSuccess = false;
     try {
-      await invoke('copy_and_paste', { text, paste: true });
-      pasteSuccess = true;
+      pasteSuccess = await invoke<boolean>('copy_and_paste', { text, paste: true, avoidPasteInMain });
     } catch (error) {
       console.error('[Dicta] Failed to insert recognized text:', error);
       const errStr = String(error || '');
@@ -447,8 +459,13 @@ export class RecordingController {
     this.widgetState = 'error';
     this.widgetMessage = errorInfo.message;
     this.shortLabel = errorInfo.shortLabel;
-    this.errorActionType = errorInfo.actionType === 'retry' && !retryAvailable
-      ? 'close' : errorInfo.actionType;
+    if (errorInfo.actionType === 'settings' && errorInfo.settingsSection === 'providers' && retryAvailable) {
+      this.errorActionType = 'settings_retry';
+      this.#hadRetryableKeyError = true;
+    } else {
+      this.errorActionType = errorInfo.actionType === 'retry' && !retryAvailable
+        ? 'close' : errorInfo.actionType;
+    }
     this.#errorSettingsSection = errorInfo.settingsSection ?? 'dictation';
     this.broadcast();
   }

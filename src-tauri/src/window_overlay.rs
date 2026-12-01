@@ -132,6 +132,12 @@ pub fn attach_overlay_moved_handler(app: &tauri::AppHandle) {
                 let state = app_handle_for_events.state::<crate::config::AppState>();
                 update_overlay_position(&state.settings, &state.settings_persistence, *pos);
             }
+            #[cfg(windows)]
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                if let Err(error) = clip_overlay(&w) {
+                    eprintln!("[Dicta] Failed to update overlay region: {error}");
+                }
+            }
             _ => {}
         });
     }
@@ -166,6 +172,65 @@ pub fn ensure_overlay_exists(app: &tauri::AppHandle) -> Result<tauri::WebviewWin
     attach_overlay_moved_handler(app);
     eprintln!("[Dicta] Overlay window recreated successfully");
     Ok(overlay)
+}
+
+#[cfg(windows)]
+pub fn clip_overlay(overlay: &tauri::WebviewWindow) -> Result<(), String> {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        ClientToScreen, CreateRoundRectRgn, DeleteObject, GetWindowRgnBox, SetWindowRgn,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+
+    let hwnd = overlay
+        .hwnd()
+        .map_err(|e| format!("Не удалось получить HWND overlay: {e}"))?;
+    let hwnd = HWND(hwnd.0 as isize);
+    let scale = overlay.scale_factor().map_err(|e| e.to_string())?;
+    let mut frame = RECT::default();
+    let mut client = RECT::default();
+    let mut origin = POINT::default();
+
+    unsafe {
+        GetWindowRect(hwnd, &mut frame).map_err(|e| e.to_string())?;
+        GetClientRect(hwnd, &mut client).map_err(|e| e.to_string())?;
+        ClientToScreen(hwnd, &mut origin)
+            .ok()
+            .map_err(|e| e.to_string())?;
+
+        // Match the centered 176×32 CSS capsule and its 6px corner radius.
+        let center_x = f64::from(origin.x - frame.left) + f64::from(client.right) / 2.0;
+        let center_y = f64::from(origin.y - frame.top) + f64::from(client.bottom) / 2.0;
+        let bounds = RECT {
+            left: (center_x - 88.0 * scale).round() as i32,
+            top: (center_y - 16.0 * scale).round() as i32,
+            right: (center_x + 88.0 * scale).round() as i32,
+            bottom: (center_y + 16.0 * scale).round() as i32,
+        };
+        let mut current = RECT::default();
+        if GetWindowRgnBox(hwnd, &mut current).0 != 0 && current == bounds {
+            return Ok(());
+        }
+
+        let diameter = (12.0 * scale).round() as i32;
+        // GDI's rounded region omits the last row and column of these coordinates.
+        let region = CreateRoundRectRgn(
+            bounds.left,
+            bounds.top,
+            bounds.right + 1,
+            bounds.bottom + 1,
+            diameter,
+            diameter,
+        );
+        if region.is_invalid() {
+            return Err("Windows не создала область overlay".into());
+        }
+        if SetWindowRgn(hwnd, region, true) == 0 {
+            let _ = DeleteObject(region);
+            return Err("Windows не установила область overlay".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

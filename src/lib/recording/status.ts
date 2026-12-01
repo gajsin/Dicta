@@ -9,6 +9,8 @@ export type WidgetState =
   | 'error'
   | 'cancelled';
 
+export type WidgetErrorAction = 'retry' | 'settings' | 'settings_retry' | 'close';
+
 export interface WidgetPayload {
   state: WidgetState;
   message: string;
@@ -21,7 +23,7 @@ export interface WidgetPayload {
   accentOpacity?: number;
   uiLanguage?: 'system' | 'en' | 'ru';
   hotkey: string;
-  errorActionType?: 'retry' | 'settings' | 'close';
+  errorActionType?: WidgetErrorAction;
 }
 
 type RecordingStatusKind =
